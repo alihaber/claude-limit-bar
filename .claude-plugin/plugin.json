@@ -1,7 +1,7 @@
 {
   "name": "limit-bar",
-  "version": "0.2.0",
-  "description": "Mesaj kutusunun üstünde 5 saatlik ve haftalık limit, tahmini bitiş, model başına token kullanımı ve (isteğe bağlı) alt ajan durumu",
+  "version": "0.3.0",
+  "description": "Mesaj kutusunun üstünde üç yuvarlak kadran: 5 saatlik ve haftalık limit, oturumun bağlam doluluğu, model başına token ve (isteğe bağlı) alt ajan durumu",
   "license": "Apache-2.0",
   "types": "./types/index.d.ts",
   "userConfig": {

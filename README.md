@@ -10,11 +10,14 @@ Claude Code için bir mod. Mesaj kutusunun hemen üstünde, kullanım limitlerin
 
 ![limit-bar v0.2.0: alt ajan satırı](assets/screenshot-0.2.0.png)
 
+**v0.3.0** — üç yuvarlak kadran. VS Code, masaüstü ve mobilde 5 saatlik limit, haftalık limit ve bu oturumun bağlam doluluğu çelik çerçeveli, camlı birer kadran olarak çizilir; yanlarında yüzde, sıfırlanma saati (`↻`) ve limit erken dolacaksa tahmini dolma saati (`⚠`) yazar. Terminal SVG çizemediği için tek satırlık metin çubuğuna düşer.
+
 Bantta şunlar var:
 
-- **5 saatlik** ve **haftalık** limitin doluluk yüzdesi (renkli çubukla: %70 altı yeşil, %70–89 sarı, %90 ve üstü kırmızı)
-- Her limitin **sıfırlanma** saati
-- **Tahmini bitiş**: şimdiki tüketim hızıyla limitin sıfırlanmadan önce dolup dolmayacağı, dolacaksa ne zaman
+- **5 saatlik** (`5sa`) ve **haftalık** (`Hft`) limitin doluluk yüzdesi (renkli yayla: %70 altı yeşil, %70–89 sarı, %90 ve üstü kırmızı)
+- Her limitin **sıfırlanma** saati (`↻`)
+- **Tahmini bitiş** (`⚠`): şimdiki tüketim hızıyla limit sıfırlanmadan dolacaksa ne zaman; dolmayacaksa hiçbir şey yazmaz
+- **Bağlam**: bu oturumun bağlam penceresinin doluluğu (yüzde, dolu token / pencere). Her oturumun kendi değeridir; ilk yanıta kadar `–` görünür. Limitlerle aynı renk eşikleri
 - Bu oturumda **model başına** harcanan token (Opus, Sonnet, Haiku…) ve varsa oturum maliyeti
 
 - **Alt ajan durumu** (isteğe bağlı, 0.2.0): dışarıda çalışan bir alt ajanın (ör. bir kod yazıcı) durumu, çıktı boyutu ve değiştirdiği dosya sayısı

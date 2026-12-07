@@ -1,7 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AltAjan, Limit, ModelTokens } from '../types'
+import type { AltAjan, ContextFill, Limit, ModelTokens } from '../types'
+import { dialSvg } from './dial'
+import { buildGauges, fmtTokens } from './gauges'
+import type { Gauge } from './gauges'
 
 // Alt ajan (Codex vb.) durumu: kullanıcının `altAjanDosyasi` ayarında verdiği JSON dosyasını bant 3 sn'de bir okur
 // (biçim README'de). Ayar boşsa alt ajan satırı hiç çizilmez. Dosya yolu koda gömülmez.
@@ -15,15 +18,12 @@ function altRenk(d: string): string {
 
 const limits = atom({ plugin: 'limit-bar', key: 'limits' } as const, [] as Limit[], { shape: 'limits-1' })
 const byModel = atom({ plugin: 'limit-bar', key: 'byModel' } as const, {} as ModelTokens, { shape: 'models-1' })
+const context = atom({ plugin: 'limit-bar', key: 'context' } as const, null as ContextFill | null, { shape: 'context-1' })
 const costUsd = atom({ plugin: 'limit-bar', key: 'costUsd' } as const, 0)
 const isHidden = atom({ plugin: 'limit-bar', key: 'isHidden' } as const, false)
 
-const HOUR = 3600_000
-const WINDOW: Record<string, { label: string; ms: number }> = {
-  five_hour: { label: '5 saat', ms: 5 * HOUR },
-  seven_day: { label: 'Hafta ', ms: 7 * 24 * HOUR },
-}
-const DAYS = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt']
+const BAR_WIDTH = 6
+const DIAL_PX = 40
 
 function shortModel(id: string): string {
   for (const name of ['opus', 'sonnet', 'haiku', 'fable']) {
@@ -32,37 +32,30 @@ function shortModel(id: string): string {
   return id
 }
 
-function fmtTokens(n: number): string {
-  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`
-  if (n >= 1e3) return `${Math.round(n / 1e3)}K`
-  return String(n)
-}
-
-function fmtTime(ms: number, now: number): string {
-  const d = new Date(ms)
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  return new Date(now).toDateString() === d.toDateString() ? hm : `${DAYS[d.getDay()]} ${hm}`
-}
-
+// Terminalde kadran çizilemediği için kullanılan metin çubuğu.
 function bar(p: number): string {
-  const full = Math.max(0, Math.min(10, Math.round(p / 10)))
-  return '█'.repeat(full) + '░'.repeat(10 - full)
+  const full = Math.max(0, Math.min(BAR_WIDTH, Math.round((p / 100) * BAR_WIDTH)))
+  return '█'.repeat(full) + '░'.repeat(BAR_WIDTH - full)
 }
 
-// Bu hızla giderse limit ne zaman dolar? Pencere sıfırlanmadan dolmuyorsa null.
-function projectEnd(l: Limit, windowMs: number, now: number): number | null {
-  if (!l.resetsAt || l.percentUsed <= 0) return null
-  const reset = Date.parse(l.resetsAt)
-  if (!Number.isFinite(reset)) return null
-  const elapsed = now - (reset - windowMs)
-  if (elapsed < windowMs * 0.02) return null
-  const end = now + ((100 - l.percentUsed) * elapsed) / l.percentUsed
-  return end < reset ? end : null
+function percentText(g: Gauge): string {
+  return g.percent === null ? '–' : `${g.percent}%`
+}
+
+type Measurement = {
+  rateLimits: { kind: string; percentUsed: number; resetsAt?: string }[]
+  context: { tokens?: number; window: number; percent?: number }
+}
+
+// Motorun ölçümünü (session.usage / session.measure) bandın durumuna yazar; ikisi de aynı biçimi verir.
+async function storeMeasurement($: EngineInterface, m: Measurement) {
+  await update($, limits, () => m.rateLimits.map(r => ({ kind: r.kind, percentUsed: r.percentUsed, resetsAt: r.resetsAt })))
+  await update($, context, () => ({ tokens: m.context.tokens, window: m.context.window, percent: m.context.percent }))
 }
 
 async function refresh($: EngineInterface) {
   const u = await $.session.usage()
-  await update($, limits, () => u.rateLimits.map(r => ({ kind: r.kind, percentUsed: r.percentUsed, resetsAt: r.resetsAt })))
+  await storeMeasurement($, u)
   if (u.cost) await update($, costUsd, () => u.cost!.usd)
 }
 
@@ -103,7 +96,7 @@ export const register: Register = (on, options) => {
   })
 
   on('session.measure', async ($, e, next) => {
-    await update($, limits, () => e.rateLimits.map(r => ({ kind: r.kind, percentUsed: r.percentUsed, resetsAt: r.resetsAt })))
+    await storeMeasurement($, e)
     return next(e)
   })
 
@@ -123,29 +116,48 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || (await read($, isHidden))) return next(e)
 
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Text, Button } = ui
+    // Svg yalnız masaüstü, VS Code ve mobil yüzeylerde var; terminalde metin çubuğuna düşülür.
+    const Svg = 'Svg' in ui ? ui.Svg : null
+
     const now = await $.clock.now()
-    const ls = await read($, limits)
+    const gauges = buildGauges(await read($, limits), await read($, context), now)
     const models = await read($, byModel)
     const cost = await read($, costUsd)
 
-    const rows = ls
-      .filter(l => WINDOW[l.kind] !== undefined)
-      .map(l => {
-        const w = WINDOW[l.kind]!
-        const color = l.percentUsed >= 90 ? 'error' : l.percentUsed >= 70 ? 'warning' : 'success'
-        const end = projectEnd(l, w.ms, now)
-        const reset = l.resetsAt ? `sıfırlanma ${fmtTime(Date.parse(l.resetsAt), now)}` : ''
-        const forecast = end === null ? 'bu hızla yeter' : `bu hızla ${fmtTime(end, now)}'de biter ⚠`
-        return (
-          <Box key={l.kind}>
-            <Text>{w.label} </Text>
-            <Text color={color}>{bar(l.percentUsed)} %{l.percentUsed}</Text>
-            <Text dimColor> · {reset} · </Text>
-            <Text color={end === null ? 'subtle' : 'warning'}>{forecast}</Text>
+    // Kadran hücresi: solda 3B kadran, sağda iki satır: "5 saat 45%" ve "↻14:20 ⚠16:40".
+    const dialCell = (g: Gauge) =>
+      Svg ? (
+        <Box key={g.key} gap={1} alignItems="center">
+          <Svg source={dialSvg(g.percent, g.tone, g.dialLabel)} alt={`${g.label} ${percentText(g)}`} width={DIAL_PX} height={DIAL_PX} />
+          <Box flexDirection="column">
+            <Box gap={1}>
+              <Text dimColor>{g.label}</Text>
+              <Text color={g.tone} bold>{percentText(g)}</Text>
+            </Box>
+            <Box gap={1}>
+              <Text dimColor>{g.detail}</Text>
+              {g.forecast ? <Text color="warning">{g.forecast}</Text> : null}
+            </Box>
           </Box>
-        )
-      })
+        </Box>
+      ) : null
+
+    // Metin hücresi: "5 saat ██░░░░ 45% ↻14:20 ⚠16:40".
+    const textCell = (g: Gauge) => (
+      <Box key={g.key}>
+        <Text>{g.label} </Text>
+        <Text color={g.tone}>{g.percent === null ? '' : `${bar(g.percent)} `}{percentText(g)}</Text>
+        {g.detail ? <Text dimColor> {g.detail}</Text> : null}
+        {g.forecast ? <Text color="warning"> {g.forecast}</Text> : null}
+      </Box>
+    )
+
+    const separator = (i: number) => <Text key={`sep${i}`} dimColor> │ </Text>
+    const cells = Svg
+      ? gauges.map(dialCell)
+      : gauges.flatMap((g, i) => (i === 0 ? [textCell(g)] : [separator(i), textCell(g)]))
 
     // Alt ajan satırı: bitmiş kayıt 10 dk, izleyicisi durmuş çalışan kayıt 2 dk sonra eski sayılır.
     const aa = await read($, altAjan)
@@ -173,14 +185,12 @@ export const register: Register = (on, options) => {
 
     return (
       <Box flexDirection="column">
-        {rows.length ? rows : <Text dimColor>Limit verisi ilk yanıttan sonra gelecek.</Text>}
-        {altSatir}
-        <Box>
-          <Text dimColor>
-            Bu oturum: {modelText || 'henüz token yok'}{cost ? ` · $${cost.toFixed(2)}` : ''}{' '}
-          </Text>
+        <Box gap={Svg ? 3 : 0} alignItems="center">
+          {cells}
           <Button key="hide" label="Gizle" onPress={() => update($, isHidden, () => true)} />
         </Box>
+        {altSatir}
+        <Text dimColor>{modelText || 'henüz token yok'}{cost ? ` · $${cost.toFixed(2)}` : ''}</Text>
       </Box>
     )
   })
